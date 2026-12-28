@@ -3,30 +3,31 @@ repos:
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
+        exclude: '\.(svg|png)$'
       - id: end-of-file-fixer
+        exclude: '\.(svg|png)$'
       - id: check-yaml
       - id: check-json
       - id: check-merge-conflict
+      - id: detect-private-key
       - id: check-added-large-files
         args: ['--maxkb=1024']
-
-  - repo: https://github.com/compilerla/conventional-pre-commit
-    rev: v4.0.0
-    hooks:
-      - id: conventional-pre-commit
-        stages: [commit-msg]
-        args: [feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert]
 
   - repo: local
     hooks:
       - id: shell-syntax
-        name: Shell script syntax check (sh -n)
-        entry: sh -c 'for f in "$@"; do sh -n "$f" || exit 1; done' --
+        name: Shell script syntax check (bash -n)
+        entry: bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' --
         language: system
-        files: \.sh$
+        files: '\.sh$'
       - id: cargo-clippy
-        name: Rust clippy (aarch64-unknown-linux-musl)
+        name: Rust cargo clippy (aarch64-unknown-linux-musl)
         entry: bash -c 'cd daemon && cargo clippy --target aarch64-unknown-linux-musl --all-targets'
         language: system
+        files: '^daemon/.*\.(rs|toml)$'
         pass_filenames: false
-        files: ^daemon/.*\.(rs|toml)$
+      - id: conventional-commit-msg
+        name: Conventional Commits check
+        stages: [commit-msg]
+        entry: bash -c 'grep -Eq "^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._-]+\))?!?: .+" "$1" || { echo "Commit message must follow Conventional Commits (e.g. feat(monitor): ...)"; exit 1; }' --
+        language: system

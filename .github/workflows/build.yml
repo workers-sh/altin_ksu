@@ -104,10 +104,22 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
+      - name: Extract changelog notes for release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          VER_NO_V="${GITHUB_REF_NAME#v}"
+          awk -v v="$VER_NO_V" '
+            $0 ~ "^## \\[" v "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release_notes.md" || true
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: ${{ runner.temp }}/release_notes.md
           generate_release_notes: true
           files: |
             dist/Altin-VPN-*.zip
