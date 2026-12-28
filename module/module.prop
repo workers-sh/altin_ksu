@@ -1,7 +1,7 @@
 id=altin_vpn
 name=Altin VPN
-version=v1.1.0
-versionCode=110
+version=v1.1.1
+versionCode=10101
 author=waterlaw
 description=Blazing-fast transparent VPN (mihomo core + pure Rust Netlink daemon + OLED WebUI + zero-root QS Tile & Key Mapper).
 updateJson=https://github.com/workers-sh/altin_ksu/releases/latest/download/update.json
