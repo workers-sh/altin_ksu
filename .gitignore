@@ -1,0 +1,25 @@
+# Build outputs
+dist/
+*.zip
+*.apk
+*.idsig
+
+# Rust build artifacts
+daemon/target/
+
+# Local build cache (mihomo, mrs rules, ephemeral keystore)
+.cache/
+
+# Signing keys & secrets
+*.keystore
+*.jks
+*.p12
+*.pem
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
