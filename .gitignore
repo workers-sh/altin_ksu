@@ -23,3 +23,9 @@ Thumbs.db
 *.swo
 .idea/
 .vscode/
+
+# Gradle / Android app
+app/build/
+app/.gradle/
+app/.kotlin/
+app/local.properties

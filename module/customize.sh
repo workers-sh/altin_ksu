@@ -25,7 +25,7 @@ chown 0:0 "$BIN_DIR/altin-daemon"
 chown 0:3005 "$BIN_DIR/mihomo"
 chown -R 0:3005 "$MIHOMO_DIR"
 
-# Install Altin zero-root app (QS Tile + Key Mapper + OLED WebView)
+# Install Altin zero-root app (UI + QS Tile + Key Mapper)
 if [ -f "$MODPATH/payload/Altin.apk" ]; then
   ui_print "- Installing Altin app & Quick Tile..."
   cp -f "$MODPATH/payload/Altin.apk" /data/local/tmp/Altin.apk

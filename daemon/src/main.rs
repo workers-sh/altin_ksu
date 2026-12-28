@@ -1,3 +1,4 @@
+mod auth;
 mod config;
 mod http_api;
 mod mihomo;
@@ -5,7 +6,7 @@ mod netlink;
 mod state;
 mod tproxy;
 
-use config::{AltinConfig, DAEMON_HTTP_PORT};
+use config::{AltinConfig, DAEMON_HTTP_PORT, SELECTED_NODE_PATH};
 use mihomo::MihomoProcess;
 use netlink::{probe_network, spawn_netlink_listener, NetEvent};
 use state::{compute_desired, read_rss_kb, LogRing, NetSnapshot, OverrideMode, StatusSnapshot};
@@ -15,6 +16,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long the core outlives the last request made while the VPN is off.
+const IDLE_CORE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// mihomo restores the saved profile only after loading subscriptions and reports DIRECT until then.
+const NODE_SETTLE_SEC: u64 = 4;
+const NODE_RECHECK_SEC: u64 = 30;
 
 static RUNNING_DAEMON: AtomicBool = AtomicBool::new(true);
 
@@ -30,6 +40,8 @@ pub enum Cmd {
     UpdateConfig(AltinConfig, Sender<Result<StatusSnapshot, String>>),
     RestartCore(Sender<Result<StatusSnapshot, String>>),
     FlushConnections(Sender<()>),
+    NodeSelected,
+    EnsureCore(Sender<Result<(), String>>),
     WatchdogTick,
     Shutdown,
 }
@@ -75,6 +87,11 @@ struct Engine {
     mode: OverrideMode,
     mihomo: MihomoProcess,
     tproxy_active: bool,
+    vpn_since: Instant,
+    core_used_at: Instant,
+    ip_rule_ok: bool,
+    tproxy_ok: bool,
+    last_health_check: Instant,
     last_error: String,
     cached_version: String,
     cached_node: String,
@@ -93,9 +110,14 @@ impl Engine {
             mode: OverrideMode::Auto,
             mihomo: MihomoProcess::new(),
             tproxy_active: false,
+            vpn_since: Instant::now(),
+            core_used_at: Instant::now(),
+            ip_rule_ok: false,
+            tproxy_ok: false,
+            last_health_check: Instant::now(),
             last_error: String::new(),
             cached_version: String::new(),
-            cached_node: String::new(),
+            cached_node: std::fs::read_to_string(SELECTED_NODE_PATH).unwrap_or_default(),
             last_node_check: Instant::now() - Duration::from_secs(60),
             crash_backoff_until: Instant::now() - Duration::from_secs(60),
             crash_streak: 0,
@@ -103,53 +125,72 @@ impl Engine {
         }
     }
 
+    /// The VPN is on only while traffic is intercepted; the core alone may run just to serve the app.
+    fn vpn_on(&mut self) -> bool {
+        self.tproxy_active && self.mihomo.is_running()
+    }
+
+    /// Runs the core without intercepting traffic, so subscriptions and profiles work with the VPN off.
+    fn ensure_core(&mut self) -> Result<(), String> {
+        self.core_used_at = Instant::now();
+        if self.mihomo.is_running() {
+            return Ok(());
+        }
+        if Instant::now() < self.crash_backoff_until {
+            return Err(self.last_error.clone());
+        }
+        self.cfg.write_mihomo_yaml()?;
+        self.mihomo.start()?;
+        self.shared.log("INFO", "Core started without VPN for the app");
+        Ok(())
+    }
+
+    fn set_node(&mut self, node: String) {
+        let _ = std::fs::write(SELECTED_NODE_PATH, &node);
+        self.cached_node = node;
+    }
+
+    /// Returns true when the active profile changed.
+    fn refresh_node(&mut self) -> bool {
+        let (node, ver) = mihomo::get_active_node_and_version();
+        self.last_node_check = Instant::now();
+        if !ver.is_empty() {
+            self.cached_version = ver;
+        }
+        let unsettled = node == "DIRECT" && self.mihomo.uptime_sec() < NODE_SETTLE_SEC;
+        if node.is_empty() || node == self.cached_node || unsettled {
+            return false;
+        }
+        self.set_node(node);
+        true
+    }
+
     fn build_snapshot(&mut self) -> StatusSnapshot {
-        let pid = self.mihomo.pid();
-        let running = pid.is_some();
+        let running = self.vpn_on();
+        let pid = self.mihomo.pid().filter(|_| running);
         let (_, reason) = compute_desired(&self.cfg, &self.net, self.mode);
         let (desired, _) = compute_desired(&self.cfg, &self.net, self.mode);
 
-        if running && self.last_node_check.elapsed() >= Duration::from_secs(2) {
-            let (node, ver) = mihomo::get_active_node_and_version();
-            if !node.is_empty() {
-                self.cached_node = node;
-            }
-            if !ver.is_empty() {
-                self.cached_version = ver;
-            }
-            self.last_node_check = Instant::now();
+        if self.mihomo.is_running() && self.last_node_check.elapsed() >= Duration::from_secs(2) {
+            self.refresh_node();
         }
 
         let mihomo_rss_kb = pid.map(read_rss_kb).unwrap_or(0);
         let daemon_rss_kb = read_rss_kb(std::process::id());
-        let ip_rule_ok = if running {
-            tproxy::check_ip_rule() && tproxy::check_ip_route()
-        } else {
-            false
-        };
-        let tproxy_ok = if running {
-            tproxy::check_tproxy_rules()
-        } else {
-            false
-        };
 
         StatusSnapshot {
             running,
             desired,
             mode: self.mode,
             reason,
-            uptime_sec: self.mihomo.uptime_sec(),
+            uptime_sec: if running { self.vpn_since.elapsed().as_secs() } else { 0 },
             network: self.net.clone(),
             mihomo_pid: pid,
             mihomo_rss_kb,
             daemon_rss_kb,
-            ip_rule_ok,
-            tproxy_ok,
-            active_node: if running {
-                self.cached_node.clone()
-            } else {
-                String::new()
-            },
+            ip_rule_ok: self.ip_rule_ok,
+            tproxy_ok: self.tproxy_ok,
+            active_node: self.cached_node.clone(),
             mihomo_version: self.cached_version.clone(),
             last_error: self.last_error.clone(),
             config: self.cfg.clone(),
@@ -157,7 +198,19 @@ impl Engine {
         }
     }
 
+    fn refresh_health(&mut self) {
+        let running = self.vpn_on();
+        self.ip_rule_ok = running && tproxy::check_ip_rule() && tproxy::check_ip_route();
+        self.tproxy_ok = running && tproxy::check_tproxy_rules();
+        self.last_health_check = Instant::now();
+    }
+
     fn sync_and_notify(&mut self, notify_tile: bool) -> StatusSnapshot {
+        self.refresh_health();
+        self.publish(notify_tile)
+    }
+
+    fn publish(&mut self, notify_tile: bool) -> StatusSnapshot {
         let snap = self.build_snapshot();
         let published = self.shared.publish_status(snap);
         if notify_tile {
@@ -167,7 +220,7 @@ impl Engine {
     }
 
     fn reconcile(&mut self, force_tproxy_rebuild: bool) -> StatusSnapshot {
-        let was_running = self.mihomo.is_running();
+        let was_running = self.vpn_on();
         let (desired, reason) = compute_desired(&self.cfg, &self.net, self.mode);
 
         if desired {
@@ -197,6 +250,7 @@ impl Engine {
                         match tproxy::apply_tproxy(&self.cfg, &self.net) {
                             Ok(()) => {
                                 self.tproxy_active = true;
+                                self.vpn_since = Instant::now();
                                 self.last_error.clear();
                                 self.last_node_check = Instant::now() - Duration::from_secs(60);
                                 mihomo::flush_connections();
@@ -251,7 +305,7 @@ impl Engine {
                     }
                 }
             }
-        } else if was_running || self.tproxy_active {
+        } else if self.tproxy_active {
             self.mihomo.stop();
             tproxy::teardown_tproxy(true);
             self.tproxy_active = false;
@@ -265,7 +319,7 @@ impl Engine {
             );
         }
 
-        let now_running = self.mihomo.is_running();
+        let now_running = self.vpn_on();
         self.sync_and_notify(now_running != was_running)
     }
 
@@ -281,7 +335,7 @@ impl Engine {
                 }
             }
             NetEvent::RuleDeleted => {
-                if self.mihomo.is_running() && self.tproxy_active {
+                if self.vpn_on() {
                     if !tproxy::check_ip_rule() || !tproxy::check_ip_route() {
                         if tproxy::ensure_ip_rule().is_ok() {
                             self.shared
@@ -305,7 +359,7 @@ impl Engine {
                 let next_id = next.network_identity();
 
                 if prev == next {
-                    if self.mihomo.is_running()
+                    if self.vpn_on()
                         && (!tproxy::check_ip_rule() || !tproxy::check_ip_route())
                     {
                         let _ = tproxy::ensure_ip_rule();
@@ -332,7 +386,7 @@ impl Engine {
                 }
 
                 // Update dynamic local IPs and flush stale sockets if running
-                if self.mihomo.is_running() {
+                if self.vpn_on() {
                     if prev.local_ips != self.net.local_ips {
                         tproxy::update_local_ips(&self.net.local_ips);
                     }
@@ -364,7 +418,7 @@ impl Engine {
     }
 
     fn handle_toggle(&mut self) -> StatusSnapshot {
-        let currently_on = self.mihomo.is_running();
+        let currently_on = self.vpn_on();
         self.handle_set_running(!currently_on)
     }
 
@@ -386,7 +440,8 @@ impl Engine {
             || new_cfg.bypass_ssids != self.cfg.bypass_ssids;
 
         let tproxy_changed = new_cfg.excluded_apps != self.cfg.excluded_apps
-            || new_cfg.disable_ipv6 != self.cfg.disable_ipv6;
+            || new_cfg.disable_ipv6 != self.cfg.disable_ipv6
+            || new_cfg.share_hotspot != self.cfg.share_hotspot;
 
         let mihomo_changed = new_cfg.subscriptions != self.cfg.subscriptions
             || new_cfg.ru_bypass != self.cfg.ru_bypass
@@ -404,6 +459,10 @@ impl Engine {
         }
 
         new_cfg.save()?;
+        if new_cfg.custom_yaml != self.cfg.custom_yaml {
+            // The other config may have no such profile at all.
+            self.set_node(String::new());
+        }
         self.cfg = new_cfg;
 
         if filter_changed {
@@ -439,23 +498,48 @@ impl Engine {
 
     fn handle_watchdog(&mut self) {
         let (desired, _) = compute_desired(&self.cfg, &self.net, self.mode);
-        let running = self.mihomo.is_running();
+        let running = self.vpn_on();
         if desired && !running {
             self.shared.log("WARN", "Watchdog: mihomo not running while desired=ON -> recovering");
             self.reconcile(false);
-        } else if running {
-            if !tproxy::check_ip_rule() || !tproxy::check_ip_route() {
-                if tproxy::ensure_ip_rule().is_ok() {
-                    self.shared.log("INFO", "Watchdog: restored ip rule 2024");
+            return;
+        }
+        // Liveness is a cheap waitpid; rule checks fork ip/iptables, so they run far less often.
+        // Netlink already reports a removed ip rule immediately.
+        if self.mihomo.is_running() && self.mihomo.uptime_sec() < NODE_RECHECK_SEC && self.refresh_node() {
+            self.publish(false);
+        }
+        if !running {
+            if self.mihomo.is_running() && self.core_used_at.elapsed() >= IDLE_CORE_TIMEOUT {
+                self.mihomo.stop();
+                self.shared.log("INFO", "Core stopped: VPN is off and the app no longer needs it");
+            }
+            return;
+        }
+        if self.last_health_check.elapsed() < HEALTH_CHECK_INTERVAL {
+            return;
+        }
+        self.refresh_health();
+        if !self.ip_rule_ok && tproxy::ensure_ip_rule().is_ok() {
+            self.ip_rule_ok = true;
+            self.shared.log("INFO", "Watchdog: restored ip rule 2024");
+        }
+        if !self.tproxy_ok {
+            self.shared.log("WARN", "Watchdog: TPROXY chains missing -> rebuilding");
+            match tproxy::apply_tproxy(&self.cfg, &self.net) {
+                Ok(()) => {
+                    self.ip_rule_ok = true;
+                    self.tproxy_ok = true;
+                    self.last_error.clear();
+                }
+                Err(e) => {
+                    self.shared.log("ERROR", format!("TPROXY rebuild failed: {}", e));
+                    self.last_error = e;
                 }
             }
-            if !tproxy::check_tproxy_rules() {
-                self.shared.log("WARN", "Watchdog: TPROXY chains missing -> rebuilding");
-                let _ = tproxy::apply_tproxy(&self.cfg, &self.net);
-            }
-            // Refresh uptime / node / rss in shared snapshot periodically
-            self.sync_and_notify(false);
         }
+        // Refresh node / rss in the shared snapshot
+        self.publish(false);
     }
 
     fn shutdown(&mut self) {
@@ -570,7 +654,7 @@ fn main() {
         });
     }
 
-    // 3. HTTP + SSE API & WebUI server on 127.0.0.1:9099
+    // 3. HTTP + SSE API server on 127.0.0.1:9099
     http_api::spawn_http_server(DAEMON_HTTP_PORT, Arc::clone(&shared), cmd_tx.clone());
 
     // 4. Main single-threaded serialized state machine engine (ZERO race conditions)
@@ -614,6 +698,13 @@ fn main() {
                 mihomo::flush_connections();
                 engine.shared.log("INFO", "Flushed all active mihomo connections");
                 let _ = reply.send(());
+            }
+            Cmd::NodeSelected => {
+                engine.last_node_check = Instant::now() - Duration::from_secs(60);
+                engine.publish(false);
+            }
+            Cmd::EnsureCore(reply) => {
+                let _ = reply.send(engine.ensure_core());
             }
             Cmd::WatchdogTick => engine.handle_watchdog(),
             Cmd::Shutdown => {

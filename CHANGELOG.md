@@ -5,6 +5,35 @@ All notable changes to **Altin VPN** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **VPN for the hotspot**: devices tethered over Wi-Fi, USB or Bluetooth go through the VPN while it is on, DNS included. They get no IPv6 meanwhile, because it would bypass the VPN. On by default, the switch is in **Routes → Networks**. The monitor shows such devices by their address.
+- **Subscriptions work with the VPN off**: refresh them, ping and pick a profile without turning the VPN on. The daemon runs mihomo without intercepting traffic and stops it a minute after the app is done.
+- The status screen warns when traffic interception is broken and apps may bypass the VPN.
+
+### Changed
+- **The app is now native**: the WebView dashboard is replaced by a Kotlin + Jetpack Compose UI on Material 3 Expressive, with wallpaper colors (Android 12+), light and dark themes, and per-app language on Android 13+.
+- Subscriptions and their profiles (formerly nodes) live on one screen; **Filters** became **Routes** (networks, apps, sites), and backup, IPv6 and `config.yaml` moved to **Settings**.
+- The status screen shows the active profile with its country flag at the top, and only the connection time instead of RAM, PID and TPROXY.
+- **The `Auto` group is gone**: with no profile selected traffic goes direct. If you used `Auto`, pick a profile after updating.
+- Custom rules are added and edited in a sheet with dropdowns, and a long list folds. Bypassed routers and Wi-Fi names moved into their own lists.
+- The APK is built with Gradle; its version follows `module.prop`.
+
+### Removed
+- The web dashboard, both in the daemon and behind the WebUI button in KernelSU. Open the Altin app instead.
+
+### Security
+- The daemon API on `127.0.0.1:9099` answers only root and the Altin app (checked by the UID that owns the client socket); CORS headers are gone.
+- The mihomo controller is protected with a random per-boot secret, also when a custom `config.yaml` is used.
+
+### Fixed
+- Turning **Block IPv6** off while the VPN is running now takes effect immediately.
+- Wi-Fi names containing an apostrophe can be removed from the bypass list.
+- Uptime no longer lags and jumps.
+- The active profile in the status updates right after switching instead of up to 30 seconds later, and is no longer reported as missing right after the VPN starts.
+- The watchdog runs about 12 times fewer `ip`/`iptables` processes while the VPN is on.
+
 ## [1.1.2] - 2026-12-28
 
 ### Fixed

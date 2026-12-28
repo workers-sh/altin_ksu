@@ -4,8 +4,23 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Per-boot controller secret. It lives only in our memory and mihomo's environment.
+fn controller_secret() -> Result<&'static str, String> {
+    static SECRET: OnceLock<String> = OnceLock::new();
+    if let Some(secret) = SECRET.get() {
+        return Ok(secret);
+    }
+    let mut bytes = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("read /dev/urandom: {}", e))?;
+    let secret = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    Ok(SECRET.get_or_init(|| secret))
+}
 
 pub struct MihomoProcess {
     child: Option<Child>,
@@ -89,7 +104,13 @@ impl MihomoProcess {
             .map_err(|e| format!("clone mihomo.log: {}", e))?;
 
         let mut cmd = Command::new(MIHOMO_BIN);
+        // These override config.yaml, so a hand-written config cannot reopen the controller.
         cmd.args(["-d", MIHOMO_DIR, "-f", MIHOMO_CONFIG_PATH])
+            .env("CLASH_OVERRIDE_SECRET", controller_secret()?)
+            .env(
+                "CLASH_OVERRIDE_EXTERNAL_CONTROLLER",
+                format!("127.0.0.1:{}", MIHOMO_API_PORT),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err));
@@ -213,8 +234,11 @@ pub fn api_request(
 
     let body_bytes = body.unwrap_or(&[]);
     let mut req = format!(
-        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
-        method, path_and_query, MIHOMO_API_PORT
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
+        method,
+        path_and_query,
+        MIHOMO_API_PORT,
+        controller_secret()?
     );
     if !body_bytes.is_empty() {
         req.push_str(&format!(
@@ -329,8 +353,9 @@ pub fn read_traffic_sample() -> Option<(u64, u64)> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1400)));
     let req = format!(
-        "GET /traffic HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-        MIHOMO_API_PORT
+        "GET /traffic HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+        MIHOMO_API_PORT,
+        controller_secret().ok()?
     );
     stream.write_all(req.as_bytes()).ok()?;
 
