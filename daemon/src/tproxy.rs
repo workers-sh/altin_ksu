@@ -42,6 +42,132 @@ pub fn read_package_uids() -> HashMap<String, u32> {
     map
 }
 
+/// Fast UID->package map parsed from /data/system/packages.list for live connection monitoring.
+pub fn read_uid_packages() -> HashMap<u32, String> {
+    let mut map = HashMap::new();
+    map.insert(0, "root".to_string());
+    map.insert(1000, "android.system".to_string());
+    map.insert(1051, "netd".to_string());
+    map.insert(1068, "clatd".to_string());
+    map.insert(1073, "networkstack".to_string());
+
+    let Ok(content) = fs::read_to_string("/data/system/packages.list") else {
+        return map;
+    };
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pkg) = parts.next() else { continue };
+        let Some(uid_str) = parts.next() else { continue };
+        if let Ok(uid) = uid_str.parse::<u32>() {
+            map.entry(uid).or_insert_with(|| pkg.to_string());
+        }
+    }
+    map
+}
+
+/// Socket -> UID lookup table parsed from /proc/net/{tcp,tcp6,udp,udp6}.
+/// Resolves real app UIDs even when mihomo reports uid=0 or empty process on Android TPROXY.
+pub struct SocketUidTable {
+    exact: HashMap<(bool, String, u16), u32>,
+    by_port: HashMap<(bool, u16), u32>,
+}
+
+impl SocketUidTable {
+    pub fn load() -> Self {
+        let mut table = Self {
+            exact: HashMap::new(),
+            by_port: HashMap::new(),
+        };
+        for (path, is_udp, is_v6) in [
+            ("/proc/net/tcp", false, false),
+            ("/proc/net/tcp6", false, true),
+            ("/proc/net/udp", true, false),
+            ("/proc/net/udp6", true, true),
+        ] {
+            if let Ok(content) = fs::read_to_string(path) {
+                table.parse_proc_net(&content, is_udp, is_v6);
+            }
+        }
+        table
+    }
+
+    fn parse_proc_net(&mut self, content: &str, is_udp: bool, is_v6: bool) {
+        for line in content.lines().skip(1) {
+            let mut parts = line.split_whitespace();
+            let _sl = parts.next();
+            let Some(local) = parts.next() else { continue };
+            let _rem = parts.next();
+            let _st = parts.next();
+            let _q = parts.next();
+            let _tr = parts.next();
+            let _retr = parts.next();
+            let Some(uid_str) = parts.next() else { continue };
+            let Ok(uid) = uid_str.parse::<u32>() else { continue };
+
+            let Some((ip_hex, port_hex)) = local.split_once(':') else { continue };
+            let Ok(port) = u16::from_str_radix(port_hex, 16) else { continue };
+            if port == 0 {
+                continue;
+            }
+            if let Some(ip_str) = parse_proc_ip(ip_hex, is_v6) {
+                // Prefer non-root app UIDs over uid 0 if multiple entries share a port
+                self.exact
+                    .entry((is_udp, ip_str, port))
+                    .and_modify(|e| {
+                        if *e == 0 && uid > 0 {
+                            *e = uid;
+                        }
+                    })
+                    .or_insert(uid);
+                self.by_port
+                    .entry((is_udp, port))
+                    .and_modify(|e| {
+                        if *e == 0 && uid > 0 {
+                            *e = uid;
+                        }
+                    })
+                    .or_insert(uid);
+            }
+        }
+    }
+
+    pub fn lookup(&self, is_udp: bool, src_ip: &str, src_port: u16) -> Option<u32> {
+        if src_port == 0 {
+            return None;
+        }
+        if !src_ip.is_empty() {
+            if let Some(&uid) = self.exact.get(&(is_udp, src_ip.to_string(), src_port)) {
+                return Some(uid);
+            }
+        }
+        self.by_port.get(&(is_udp, src_port)).copied()
+    }
+}
+
+fn parse_proc_ip(hex: &str, is_v6: bool) -> Option<String> {
+    if !is_v6 {
+        if hex.len() != 8 {
+            return None;
+        }
+        let v = u32::from_str_radix(hex, 16).ok()?;
+        let b = v.to_le_bytes();
+        return Some(std::net::Ipv4Addr::new(b[0], b[1], b[2], b[3]).to_string());
+    }
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for i in 0..4 {
+        let w = u32::from_str_radix(&hex[i * 8..(i + 1) * 8], 16).ok()?;
+        let wb = w.to_le_bytes();
+        bytes[i * 4..i * 4 + 4].copy_from_slice(&wb);
+    }
+    if bytes[0..10] == [0; 10] && bytes[10] == 0xff && bytes[11] == 0xff {
+        return Some(std::net::Ipv4Addr::new(bytes[12], bytes[13], bytes[14], bytes[15]).to_string());
+    }
+    Some(std::net::Ipv6Addr::from(bytes).to_string())
+}
+
 pub fn list_user_packages() -> Vec<InstalledPackage> {
     let mut out = Vec::new();
     let Ok(content) = fs::read_to_string("/data/system/packages.list") else {
