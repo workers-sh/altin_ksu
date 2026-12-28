@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="44%" r="60%">
+      <stop offset="0%" stop-color="#241C0B"/>
+      <stop offset="55%" stop-color="#110F0B"/>
+      <stop offset="100%" stop-color="#08080A"/>
+    </radialGradient>
+    <linearGradient id="crestOuter" x1="30" y1="23" x2="78" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF2B2"/>
+      <stop offset="35%" stop-color="#F2BE38"/>
+      <stop offset="72%" stop-color="#C98912"/>
+      <stop offset="100%" stop-color="#8C5806"/>
+    </linearGradient>
+    <linearGradient id="crestInner" x1="54" y1="26.8" x2="54" y2="79.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1F190D"/>
+      <stop offset="50%" stop-color="#100E0C"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+    <linearGradient id="monoL" x1="54" y1="34" x2="39" y2="67" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF7CC"/>
+      <stop offset="45%" stop-color="#F7CA44"/>
+      <stop offset="100%" stop-color="#D69819"/>
+    </linearGradient>
+    <linearGradient id="monoR" x1="54" y1="34" x2="69" y2="67" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E5AA22"/>
+      <stop offset="55%" stop-color="#B8780C"/>
+      <stop offset="100%" stop-color="#855205"/>
+    </linearGradient>
+    <linearGradient id="diamond" x1="54" y1="55.5" x2="54" y2="65.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFBE0"/>
+      <stop offset="100%" stop-color="#F0B92E"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="108" height="108" rx="24" fill="url(#bg)"/>
+  <path d="M54,23 L79,33 L79,53 L71,71 L54,84 L37,71 L29,53 L29,33 Z" fill="url(#crestOuter)"/>
+  <path d="M54,26.8 L75.4,35.4 L75.4,52.4 L68.2,68.6 L54,79.6 L39.8,68.6 L32.6,52.4 L32.6,35.4 Z" fill="url(#crestInner)"/>
+  <path d="M54,34 L38,67 L44.6,67 L54,47 Z" fill="url(#monoL)"/>
+  <path d="M54,34 L70,67 L63.4,67 L54,47 Z" fill="url(#monoR)"/>
+  <path d="M54,55.5 L58.5,60.5 L54,65.5 L49.5,60.5 Z" fill="url(#diamond)"/>
+</svg>

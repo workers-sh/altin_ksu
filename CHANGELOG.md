@@ -3,29 +3,32 @@
 All notable changes to **Altin VPN** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v1.1.0] - 2026-12-28
+## [1.1.0] - 2026-12-28
 
 ### Added
-- **Live Traffic Monitor** (`Monitor → Traffic`):
-  - Per-connection app resolution directly from `/proc/net/{tcp,tcp6,udp,udp6}` (including Android `AF_INET6` IPv4-mapped sockets and work-profile/cloned UIDs via `uid % 100000`) mapped to real app names & icons.
-  - Route classification (`VPN`, `DIRECT`, `REJECT`), live counters, search by app/domain/IP/rule, pause/resume toggle, closed-connection history ring buffer, and 1-tap quick actions (`+ DIRECT`, `+ VPN`, `Bypass app`, close connection).
-- **Config, Routing Rules & YAML Editor** (`Config → Rules & YAML`):
-  - Toggleable **RU Direct Bypass** with a visible list of built-in RU domains and RU DNS (`77.88.8.8`).
-  - Structured custom routing rules (`DOMAIN-SUFFIX`, `DOMAIN`, `DOMAIN-KEYWORD`, `IP-CIDR` → `DIRECT` / `Total Mode` / `REJECT`) evaluated above built-in RU rules.
-  - Read-only preview and interactive editor for `mihomo config.yaml` with `mihomo -t` validation before applying and 1-tap reset back to auto-generation.
-- **Settings Backup (Export / Import)** (`Config → Backup`):
-  - Full JSON export/import of subscriptions, MAC/SSID bypass filters, excluded apps, RU bypass, custom rules, custom YAML override, and active node selection.
-  - Native Android WebView support for saving backups to `Downloads/` (`MediaStore`), Android Share Sheet, native clipboard copy, and system file picker (`onShowFileChooser`).
-- **Repository Hygiene**: Added `.pre-commit-config.yaml` (Conventional Commits, YAML/JSON/shell checks, `cargo clippy`) and `.editorconfig`.
+- **Config & Rules Editor (`Config → Rules & YAML`)**:
+  - Dedicated **RU Direct Bypass** toggle with visible list of built-in RU direct domains (`.ru`, `.su`, `.xn--p1ai`, `vk`, `yandex`, `2gis`, `ozon`, `avito`) and RU DNS (`77.88.8.8`).
+  - **Custom Routing Rules** editor (`DOMAIN-SUFFIX`, `DOMAIN`, `DOMAIN-KEYWORD`, `IP-CIDR` → `DIRECT` / `VPN` / `REJECT`), evaluated before built-in RU rules.
+  - Read-only preview and manual editor for `mihomo` `config.yaml` with `mihomo -t` validation before applying and one-click reset to auto-generation.
+- **Live Traffic Monitor (`Monitor → Traffic`)**:
+  - Enriched `/api/connections` endpoint resolving real Android app UIDs and package names directly from `/proc/net/{tcp,tcp6,udp,udp6}` (including IPv4-mapped `AF_INET6` sockets and cloned/work-profile UIDs via `uid % 100000`).
+  - Route breakdown (`VPN` vs `DIRECT` vs `REJECT`), app icons & names, domain + IP + protocol + matched rule + traffic volume, pause/history toggle, search, and one-tap `+ DIRECT` / `+ VPN` / `Bypass app` actions.
+- **Settings Backup (`Config → Backup`)**:
+  - Full JSON export/import (`/api/backup`, `/api/backup/import`) covering subscriptions, MAC/SSID bypass lists, excluded apps, RU bypass, custom rules, custom YAML override, and active node.
+  - Native Android WebView hooks (`MediaStore.Downloads` export, Android Share sheet, clipboard, and system file chooser for `.json` import) with pre-import summary preview.
+- **Developer Experience**:
+  - Added `.pre-commit-config.yaml` (YAML/JSON/private-key/shell checks, `cargo clippy`, Conventional Commits hook) and `CHANGELOG.md`.
 
 ### Fixed
-- **Quick Settings Tile after reboot**: Removed `ACTIVE_TILE=true`, switched offline fallback to clickable `STATE_INACTIVE`, added silent boot-time `STATE_CHANGED` broadcast with `FLAG_INCLUDE_STOPPED_PACKAGES` (`0x01000000`), and refreshed tile state in `MainActivity.onResume()`.
-- **APK signature upgrades**: `customize.sh` now cleanly reinstalls `dev.local.altinvpn` if `pm install -r` fails due to a keystore signature mismatch (preserving all settings in `/data/adb/altin/`).
+- **Stale Quick Settings Tile after reboot**: removed `ACTIVE_TILE=true` so SystemUI always binds and reads live status + SSE when opening the shade, prevented `STATE_UNAVAILABLE` lockout on cold boot, added silent boot sync broadcast with `FLAG_INCLUDE_STOPPED_PACKAGES`, and refreshed tile on app resume.
+- **APK signature upgrades**: `customize.sh` now cleanly reinstalls `Altin.apk` if `pm install -r` fails due to a signing key change (e.g. switching between local and CI builds).
 
-## [v1.0.0] - 2026-12-28
+## [1.0.0] - 2026-12-28
 
 ### Added
-- Initial public release of **Altin VPN** (pure Rust Netlink TPROXY daemon + vanilla `mihomo` core + OLED WebUI + zero-root Android companion app with QS Tile and Key Mapper trigger).
-- Portable `build.sh` and GitHub Actions CI/CD workflow with automatic `mihomo` and `.mrs` rule-set fetching and tag-based GitHub Releases.
+- Initial public release of **Altin VPN**:
+  - Static Rust Netlink TPROXY daemon (`altin-daemon`, `aarch64-unknown-linux-musl`) with `ip rule 2024`, `NetworkMonitor` (`uid 1073`) bypass, and zero `/proc/sys` mutations.
+  - Zero-root Android companion app (`Altin.apk`) with obsidian & gold adaptive icon, live SSE Quick Settings Tile, Key Mapper broadcast trigger (`dev.local.altinvpn.TOGGLE`), silent heads-up status notifications, and OLED WebView dashboard (RU / EN).
+  - Portable `build.sh` and GitHub Actions CI/CD workflow with automatic `mihomo` & rule-set bundling and release publishing.
