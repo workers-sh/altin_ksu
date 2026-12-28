@@ -161,7 +161,7 @@ impl Engine {
         let snap = self.build_snapshot();
         let published = self.shared.publish_status(snap);
         if notify_tile {
-            notify_android_tile(published.running, &published.reason);
+            notify_android_tile(published.running, &published.reason, false);
         }
         published
     }
@@ -388,7 +388,10 @@ impl Engine {
         let tproxy_changed = new_cfg.excluded_apps != self.cfg.excluded_apps
             || new_cfg.disable_ipv6 != self.cfg.disable_ipv6;
 
-        let mihomo_changed = new_cfg.subscriptions != self.cfg.subscriptions;
+        let mihomo_changed = new_cfg.subscriptions != self.cfg.subscriptions
+            || new_cfg.ru_bypass != self.cfg.ru_bypass
+            || new_cfg.custom_rules != self.cfg.custom_rules
+            || new_cfg.custom_yaml != self.cfg.custom_yaml;
 
         // Validate generated mihomo yaml BEFORE committing if mihomo config changed
         if mihomo_changed {
@@ -464,12 +467,16 @@ impl Engine {
     }
 }
 
-fn notify_android_tile(running: bool, reason: &str) {
+fn notify_android_tile(running: bool, reason: &str, silent: bool) {
     let reason = reason.to_string();
     thread::spawn(move || {
         let _ = Command::new("/system/bin/am")
             .args([
                 "broadcast",
+                "--user",
+                "0",
+                "-f",
+                "0x01000000",
                 "-a",
                 "dev.local.altinvpn.STATE_CHANGED",
                 "-p",
@@ -480,6 +487,9 @@ fn notify_android_tile(running: bool, reason: &str) {
                 "--es",
                 "reason",
                 &reason,
+                "--ez",
+                "silent",
+                if silent { "true" } else { "false" },
             ])
             .output();
     });
@@ -572,7 +582,10 @@ fn main() {
             engine.net.kind, engine.net.ssid, engine.net.bssid, engine.net.ip
         ),
     );
-    engine.reconcile(false);
+    let boot_snap = engine.reconcile(false);
+    if !boot_snap.running {
+        notify_android_tile(false, &boot_snap.reason, true);
+    }
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {

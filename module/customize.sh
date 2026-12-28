@@ -29,8 +29,12 @@ chown -R 0:3005 "$MIHOMO_DIR"
 if [ -f "$MODPATH/payload/Altin.apk" ]; then
   ui_print "- Installing Altin app & Quick Tile..."
   cp -f "$MODPATH/payload/Altin.apk" /data/local/tmp/Altin.apk
-  pm install -r /data/local/tmp/Altin.apk >/dev/null 2>&1
-  pm grant dev.local.altinvpn android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+  if ! pm install -r /data/local/tmp/Altin.apk >/dev/null 2>&1; then
+    ui_print "- Signature changed, reinstalling Altin app..."
+    pm uninstall dev.local.altinvpn >/dev/null 2>&1 || true
+    pm install /data/local/tmp/Altin.apk >/dev/null 2>&1
+  fi
+  pm grant dev.local.altinvpn android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
   rm -f /data/local/tmp/Altin.apk
 fi
 

@@ -15,13 +15,16 @@ public class ToggleReceiver extends BroadcastReceiver {
         Context appCtx = context.getApplicationContext();
 
         if (ACTION_STATE_CHANGED.equals(action)) {
+            boolean silent = intent.getBooleanExtra("silent", false);
             if (intent.hasExtra("running")) {
                 boolean running = intent.getBooleanExtra("running", false);
                 String reason = intent.getStringExtra("reason");
                 AltinApi.setLastKnownRunning(running);
                 AltinTileService.pushStateIfActive(running);
                 AltinApi.requestTileRefresh(appCtx);
-                AltinApi.showStateNotification(appCtx, running, reason);
+                if (!silent) {
+                    AltinApi.showStateNotification(appCtx, running, reason);
+                }
             } else {
                 PendingResult pr = goAsync();
                 AltinApi.EXEC.execute(() -> {
@@ -29,7 +32,9 @@ public class ToggleReceiver extends BroadcastReceiver {
                         Boolean running = AltinApi.getRunning();
                         AltinTileService.pushStateIfActive(running);
                         AltinApi.requestTileRefresh(appCtx);
-                        AltinApi.showStateNotification(appCtx, running, null);
+                        if (!silent) {
+                            AltinApi.showStateNotification(appCtx, running, null);
+                        }
                     } finally {
                         pr.finish();
                     }

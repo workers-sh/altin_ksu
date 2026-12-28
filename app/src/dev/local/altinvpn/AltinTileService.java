@@ -126,7 +126,7 @@ public class AltinTileService extends TileService {
             if (tile == null) return;
             tile.setLabel(getString(R.string.app_name));
             if (running == null) {
-                tile.setState(Tile.STATE_UNAVAILABLE);
+                tile.setState(Tile.STATE_INACTIVE);
                 tile.setSubtitle(getString(R.string.status_offline));
             } else if (running) {
                 tile.setState(Tile.STATE_ACTIVE);
