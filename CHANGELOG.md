@@ -5,7 +5,7 @@ All notable changes to **Altin VPN** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-29
 
 ### Added
 - **VPN for the hotspot**: devices tethered over Wi-Fi, USB or Bluetooth go through the VPN while it is on, DNS included. They get no IPv6 meanwhile, because it would bypass the VPN. On by default, the switch is in **Routes → Networks**. The monitor shows such devices by their address.
