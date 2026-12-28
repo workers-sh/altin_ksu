@@ -1,0 +1,87 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer metallic gold faceted crest -->
+    <path android:pathData="M54,23 L79,33 L79,53 L71,71 L54,84 L37,71 L29,53 L29,33 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="30"
+                android:startY="23"
+                android:endX="78"
+                android:endY="84">
+                <item android:offset="0" android:color="#FFFFF2B2" />
+                <item android:offset="0.35" android:color="#FFF2BE38" />
+                <item android:offset="0.72" android:color="#FFC98912" />
+                <item android:offset="1" android:color="#FF8C5806" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner dark obsidian crest face with subtle warm top sheen -->
+    <path android:pathData="M54,26.8 L75.4,35.4 L75.4,52.4 L68.2,68.6 L54,79.6 L39.8,68.6 L32.6,52.4 L32.6,35.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="26.8"
+                android:endX="54"
+                android:endY="79.6">
+                <item android:offset="0" android:color="#FF1F190D" />
+                <item android:offset="0.5" android:color="#FF100E0C" />
+                <item android:offset="1" android:color="#FF09090B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Chiseled gold monogram A: left bright champagne facet -->
+    <path android:pathData="M54,34 L38,67 L44.6,67 L54,47 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="34"
+                android:endX="39"
+                android:endY="67">
+                <item android:offset="0" android:color="#FFFFF7CC" />
+                <item android:offset="0.45" android:color="#FFF7CA44" />
+                <item android:offset="1" android:color="#FFD69819" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Chiseled gold monogram A: right burnished gold facet -->
+    <path android:pathData="M54,34 L70,67 L63.4,67 L54,47 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="34"
+                android:endX="69"
+                android:endY="67">
+                <item android:offset="0" android:color="#FFE5AA22" />
+                <item android:offset="0.55" android:color="#FFB8780C" />
+                <item android:offset="1" android:color="#FF855205" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Central gold diamond keystone -->
+    <path android:pathData="M54,55.5 L58.5,60.5 L54,65.5 L49.5,60.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="55.5"
+                android:endX="54"
+                android:endY="65.5">
+                <item android:offset="0" android:color="#FFFFFBE0" />
+                <item android:offset="1" android:color="#FFF0B92E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
