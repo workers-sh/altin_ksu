@@ -14,6 +14,9 @@ Fast, minimal transparent VPN module for **KernelSU / KernelSU Next / Magisk** p
 ## Features
 
 - **Zero-polling network awareness**: Instant switching on Wi-Fi ↔ Cellular transitions via Netlink, with automatic `NetworkMonitor` (`uid 1073`) bypass so Android connectivity checks never deadlock.
+- **Live traffic monitor**: Real-time view of active & recent connections (`VPN` / `DIRECT` / `REJECT`) with per-app icon & name resolution via `/proc/net/{tcp,tcp6,udp,udp6}`, domain/IP/rule inspection, and 1-tap domain/app bypass actions.
+- **Config, RU Direct & YAML editor**: Toggleable RU Direct bypass, custom routing rules (`DOMAIN-SUFFIX`/`DOMAIN`/`DOMAIN-KEYWORD`/`IP-CIDR`), and live `config.yaml` preview/editor validated with `mihomo -t`.
+- **Settings backup (Export / Import)**: Export/import full JSON backups via Android `Downloads/`, Share Sheet, clipboard, or file picker.
 - **Wi-Fi MAC (BSSID) & SSID bypass**: Automatically stops VPN on trusted home routers and resumes on cellular or untrusted Wi-Fi; manual override works anytime.
 - **Per-app exclusions**: Visual app picker with real app names, icons, and search.
 - **Subscription & node management**: Add/remove subscriptions, switch nodes (persisted in `mihomo` `cache.db`), and run group or per-node latency tests directly from the OLED WebUI (RU / EN).
@@ -73,6 +76,13 @@ GitHub Actions builds automatically on every push/PR to `main` and publishes a G
 - `ANDROID_KEYSTORE_PASS` — keystore password
 - `ANDROID_KEY_PASS` — key password (optional, defaults to `ANDROID_KEYSTORE_PASS`)
 - `ANDROID_KEY_ALIAS` — key alias (optional, defaults to `androiddebugkey`)
+
+### Development Hooks (pre-commit)
+
+```bash
+pip install pre-commit
+pre-commit install --hook-type pre-commit --hook-type commit-msg
+```
 
 ## License
 
