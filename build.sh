@@ -147,6 +147,13 @@ cp -a "$ROOT/module/." "$STAGE/"
 if [ -n "${VERSION:-}" ]; then
   sed "s/^version=.*/version=${VERSION}/" "$STAGE/module.prop" > "$STAGE/module.prop.tmp"
   mv "$STAGE/module.prop.tmp" "$STAGE/module.prop"
+  if [ -z "${VERSION_CODE:-}" ] && [[ "$VERSION" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+    VERSION_CODE=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
+  fi
+  if [ -n "${VERSION_CODE:-}" ]; then
+    sed "s/^versionCode=.*/versionCode=${VERSION_CODE}/" "$STAGE/module.prop" > "$STAGE/module.prop.tmp"
+    mv "$STAGE/module.prop.tmp" "$STAGE/module.prop"
+  fi
 fi
 cp -f "$DAEMON_BIN" "$STAGE/payload/altin-daemon"
 cp -f "$OUT_DIR/Altin.apk" "$STAGE/payload/Altin.apk"

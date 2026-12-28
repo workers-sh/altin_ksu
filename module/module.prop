@@ -4,3 +4,4 @@ version=v1.1.0
 versionCode=110
 author=waterlaw
 description=Blazing-fast transparent VPN (mihomo core + pure Rust Netlink daemon + OLED WebUI + zero-root QS Tile & Key Mapper).
+updateJson=https://github.com/workers-sh/altin_ksu/releases/latest/download/update.json
