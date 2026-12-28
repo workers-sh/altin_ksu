@@ -1,6 +1,6 @@
-use crate::config::{AltinConfig, MIHOMO_DIR};
+use crate::config::{AltinConfig, MIHOMO_DIR, RU_DIRECT_DOMAINS};
 use crate::{mihomo, tproxy, Cmd, SharedState};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const WEBUI_HTML: &str = include_str!("webui.html");
 
@@ -203,6 +203,196 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
             let apps = tproxy::list_user_packages();
             write_json(&mut stream, 200, &apps);
         }
+        ("GET", "/api/config/yaml") => {
+            let cfg = shared.snapshot().config;
+            let custom_mode = cfg
+                .custom_yaml
+                .as_ref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "custom_mode": custom_mode,
+                    "effective_yaml": cfg.render_mihomo_yaml(),
+                    "generated_yaml": cfg.render_generated_yaml(),
+                    "ru_bypass": cfg.ru_bypass,
+                    "ru_domains": RU_DIRECT_DOMAINS,
+                    "custom_rules": cfg.custom_rules,
+                }),
+            );
+        }
+        ("POST", "/api/config/yaml") | ("PUT", "/api/config/yaml") => {
+            let parsed = serde_json::from_slice::<Value>(&body);
+            match parsed {
+                Ok(v) => {
+                    let mut cfg = shared.snapshot().config;
+                    if v.get("reset").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        cfg.custom_yaml = None;
+                    } else if let Some(y) = v.get("yaml").and_then(|x| x.as_str()) {
+                        cfg.custom_yaml = if y.trim().is_empty() {
+                            None
+                        } else {
+                            Some(y.to_string())
+                        };
+                    } else {
+                        write_json(&mut stream, 400, &json!({ "error": "Missing yaml or reset field" }));
+                        return;
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    if cmd_tx.send(Cmd::UpdateConfig(cfg, tx)).is_ok() {
+                        match rx.recv_timeout(Duration::from_secs(12)) {
+                            Ok(Ok(snap)) => write_json(&mut stream, 200, &snap),
+                            Ok(Err(e)) => write_json(&mut stream, 400, &json!({ "error": e })),
+                            Err(_) => write_json(&mut stream, 500, &json!({ "error": "yaml update timeout" })),
+                        }
+                    } else {
+                        write_json(&mut stream, 500, &json!({ "error": "engine stopped" }));
+                    }
+                }
+                Err(e) => {
+                    write_json(&mut stream, 400, &json!({ "error": format!("Invalid JSON: {}", e) }));
+                }
+            }
+        }
+        ("GET", "/api/connections") => {
+            let snap = shared.snapshot();
+            if !snap.running {
+                write_json(
+                    &mut stream,
+                    200,
+                    &json!({
+                        "running": false,
+                        "downloadTotal": 0,
+                        "uploadTotal": 0,
+                        "connections": []
+                    }),
+                );
+                return;
+            }
+            match mihomo::api_request("GET", "/connections", None, 3_000) {
+                Ok((200, _, resp_body)) => {
+                    let uid_map = tproxy::read_uid_packages();
+                    let sock_uids = tproxy::SocketUidTable::load();
+                    let mut val: Value = serde_json::from_slice(&resp_body)
+                        .unwrap_or_else(|_| json!({ "connections": [], "downloadTotal": 0, "uploadTotal": 0 }));
+                    if let Some(conns) = val.get_mut("connections").and_then(|c| c.as_array_mut()) {
+                        for c in conns.iter_mut() {
+                            let route = classify_route(c);
+                            let (uid_opt, pkg) = resolve_conn_app(c, &uid_map, &sock_uids);
+                            if let Some(obj) = c.as_object_mut() {
+                                obj.insert("altin_route".to_string(), json!(route));
+                                obj.insert("altin_package".to_string(), json!(pkg));
+                                if let Some(u) = uid_opt {
+                                    obj.insert("altin_uid".to_string(), json!(u));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("running".to_string(), json!(true));
+                    }
+                    write_json(&mut stream, 200, &val);
+                }
+                Ok((status, _, resp_body)) => {
+                    let msg = String::from_utf8_lossy(&resp_body).to_string();
+                    write_json(&mut stream, status, &json!({ "error": msg }));
+                }
+                Err(e) => {
+                    write_json(&mut stream, 503, &json!({ "error": e }));
+                }
+            }
+        }
+        ("GET", "/api/backup") => {
+            let snap = shared.snapshot();
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let selected_node = if snap.running {
+                mihomo::api_request("GET", "/proxies/Total%20Mode", None, 2_000)
+                    .ok()
+                    .and_then(|(code, _, b)| {
+                        if code == 200 {
+                            serde_json::from_slice::<Value>(&b)
+                                .ok()
+                                .and_then(|v| v.get("now").and_then(|n| n.as_str()).map(String::from))
+                        } else {
+                            None
+                        }
+                    })
+            } else {
+                None
+            };
+            write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "format": "altin-vpn-backup",
+                    "version": 1,
+                    "exported_at": now,
+                    "selected_node": selected_node,
+                    "config": snap.config
+                }),
+            );
+        }
+        ("POST", "/api/backup/import") => {
+            let parsed = serde_json::from_slice::<Value>(&body);
+            match parsed {
+                Ok(v) => {
+                    let cfg_val = if v.get("config").is_some() {
+                        v.get("config").cloned().unwrap_or(Value::Null)
+                    } else {
+                        v.clone()
+                    };
+                    let selected_node = v
+                        .get("selected_node")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
+                    match serde_json::from_value::<AltinConfig>(cfg_val) {
+                        Ok(cfg) => {
+                            let (tx, rx) = mpsc::channel();
+                            if cmd_tx.send(Cmd::UpdateConfig(cfg, tx)).is_ok() {
+                                match rx.recv_timeout(Duration::from_secs(15)) {
+                                    Ok(Ok(snap)) => {
+                                        if snap.running {
+                                            if let Some(node) = selected_node {
+                                                if !node.is_empty() {
+                                                    let payload = json!({ "name": node }).to_string();
+                                                    let _ = mihomo::api_request(
+                                                        "PUT",
+                                                        "/proxies/Total%20Mode",
+                                                        Some(payload.as_bytes()),
+                                                        2_000,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        shared.log("INFO", "Backup imported successfully");
+                                        write_json(&mut stream, 200, &snap);
+                                    }
+                                    Ok(Err(e)) => write_json(&mut stream, 400, &json!({ "error": e })),
+                                    Err(_) => write_json(&mut stream, 500, &json!({ "error": "import timeout" })),
+                                }
+                            } else {
+                                write_json(&mut stream, 500, &json!({ "error": "engine stopped" }));
+                            }
+                        }
+                        Err(e) => {
+                            write_json(
+                                &mut stream,
+                                400,
+                                &json!({ "error": format!("Invalid backup config: {}", e) }),
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    write_json(&mut stream, 400, &json!({ "error": format!("Invalid JSON: {}", e) }));
+                }
+            }
+        }
         ("GET", "/api/subs/meta") => {
             let cfg = shared.snapshot().config;
             let mut items = Vec::new();
@@ -302,6 +492,83 @@ Access-Control-Allow-Origin: *\r\n\r\n";
             }
         }
     }
+}
+
+fn classify_route(conn: &Value) -> &'static str {
+    if let Some(chains) = conn.get("chains").and_then(|c| c.as_array()) {
+        for ch in chains {
+            if let Some(s) = ch.as_str() {
+                if s.eq_ignore_ascii_case("REJECT") || s.eq_ignore_ascii_case("REJECT-DROP") {
+                    return "reject";
+                }
+                if s.eq_ignore_ascii_case("DIRECT") {
+                    return "direct";
+                }
+            }
+        }
+    }
+    "vpn"
+}
+
+fn resolve_conn_app(
+    conn: &Value,
+    uid_map: &std::collections::HashMap<u32, String>,
+    sock_uids: &tproxy::SocketUidTable,
+) -> (Option<u32>, String) {
+    let meta = match conn.get("metadata") {
+        Some(m) => m,
+        None => return (None, String::new()),
+    };
+
+    // 1. Prefer non-zero UID reported by mihomo
+    let mut uid = meta
+        .get("uid")
+        .and_then(|v| v.as_u64())
+        .map(|u| u as u32)
+        .filter(|&u| u > 0);
+
+    // 2. Fallback: look up real socket owner UID directly in /proc/net/{tcp,tcp6,udp,udp6}
+    if uid.is_none() {
+        let is_udp = meta
+            .get("network")
+            .and_then(|v| v.as_str())
+            .map(|n| n.eq_ignore_ascii_case("udp"))
+            .unwrap_or(false);
+        let src_ip = meta.get("sourceIP").and_then(|v| v.as_str()).unwrap_or("");
+        let src_port = meta
+            .get("sourcePort")
+            .and_then(|v| {
+                v.as_u64()
+                    .map(|p| p as u16)
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u16>().ok()))
+            })
+            .unwrap_or(0);
+        uid = sock_uids.lookup(is_udp, src_ip, src_port);
+    }
+
+    if let Some(u) = uid {
+        if let Some(pkg) = uid_map.get(&u).or_else(|| uid_map.get(&(u % 100_000))) {
+            return (Some(u), pkg.clone());
+        }
+    }
+
+    let proc_path = meta
+        .get("processPath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !proc_path.is_empty() {
+        return (uid, proc_path.to_string());
+    }
+    let proc_name = meta
+        .get("process")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !proc_name.is_empty() {
+        return (uid, proc_name.to_string());
+    }
+    (uid, String::new())
 }
 
 fn count_proxies_in_provider(raw: &str) -> usize {

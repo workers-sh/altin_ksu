@@ -18,6 +18,29 @@ pub const MIHOMO_GID: u32 = 3005;
 pub const TPROXY_MARK: u32 = 0x0100_0000;
 pub const ROUTE_TABLE: u32 = 2024;
 
+pub const RU_DIRECT_DOMAINS: &[&str] = &[
+    "ru",
+    "su",
+    "xn--p1ai",
+    "vk.com",
+    "vk.me",
+    "userapi.com",
+    "yandex.com",
+    "yandex.net",
+    "2gis.com",
+    "ozonusercontent.com",
+    "avito.st",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CustomRule {
+    pub kind: String,
+    pub value: String,
+    pub target: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Subscription {
     pub id: String,
@@ -51,6 +74,21 @@ pub struct AltinConfig {
     pub excluded_apps: Vec<String>,
     #[serde(default = "default_subscriptions")]
     pub subscriptions: Vec<Subscription>,
+    #[serde(default = "default_true")]
+    pub ru_bypass: bool,
+    #[serde(default = "default_custom_rules")]
+    pub custom_rules: Vec<CustomRule>,
+    #[serde(default)]
+    pub custom_yaml: Option<String>,
+}
+
+fn default_custom_rules() -> Vec<CustomRule> {
+    vec![CustomRule {
+        kind: "DOMAIN-SUFFIX".to_string(),
+        value: "2ip.io".to_string(),
+        target: "Total Mode".to_string(),
+        enabled: true,
+    }]
 }
 
 fn default_true() -> bool {
@@ -115,6 +153,9 @@ impl Default for AltinConfig {
             disable_ipv6: true,
             excluded_apps: default_excluded_apps(),
             subscriptions: default_subscriptions(),
+            ru_bypass: true,
+            custom_rules: default_custom_rules(),
+            custom_yaml: None,
         }
     }
 }
@@ -169,6 +210,28 @@ impl AltinConfig {
                 sub.user_agent = default_user_agent();
             }
         }
+
+        self.custom_rules.retain_mut(|r| {
+            r.kind = match r.kind.trim().to_ascii_uppercase().as_str() {
+                "DOMAIN" => "DOMAIN".to_string(),
+                "DOMAIN-KEYWORD" => "DOMAIN-KEYWORD".to_string(),
+                "IP-CIDR" => "IP-CIDR".to_string(),
+                _ => "DOMAIN-SUFFIX".to_string(),
+            };
+            r.value = r.value.trim().replace(',', "");
+            r.target = match r.target.trim() {
+                "DIRECT" => "DIRECT".to_string(),
+                "REJECT" => "REJECT".to_string(),
+                _ => "Total Mode".to_string(),
+            };
+            !r.value.is_empty()
+        });
+
+        if let Some(ref y) = self.custom_yaml {
+            if y.trim().is_empty() {
+                self.custom_yaml = None;
+            }
+        }
     }
 
     pub fn load_or_default() -> Self {
@@ -193,8 +256,18 @@ impl AltinConfig {
         Ok(())
     }
 
-    /// Generates clean mihomo config.yaml from AltinConfig.
+    /// Returns the effective mihomo config.yaml (custom override if set, otherwise auto-generated).
     pub fn render_mihomo_yaml(&self) -> String {
+        if let Some(ref raw) = self.custom_yaml {
+            if !raw.trim().is_empty() {
+                return raw.clone();
+            }
+        }
+        self.render_generated_yaml()
+    }
+
+    /// Generates clean mihomo config.yaml from structured AltinConfig fields.
+    pub fn render_generated_yaml(&self) -> String {
         let enabled_subs: Vec<&Subscription> = self
             .subscriptions
             .iter()
@@ -283,11 +356,21 @@ dns:
   direct-nameserver:
     - 77.88.8.8
     - 77.88.8.1
-  nameserver-policy:
+"#,
+        );
+
+        if self.ru_bypass {
+            yaml.push_str(
+r#"  nameserver-policy:
     "+.ru,+.su,+.xn--p1ai,+.vk.com,+.yandex.com,+.yandex.net,+.2gis.com":
       - 77.88.8.8
       - 77.88.8.1
-  nameserver:
+"#,
+            );
+        }
+
+        yaml.push_str(
+r#"  nameserver:
     - 1.1.1.1#Total Mode
     - 8.8.8.8#Total Mode
 
@@ -340,21 +423,27 @@ r#"rule-providers:
 rules:
   - RULE-SET,Private,DIRECT
   - RULE-SET,Private_IP,DIRECT,no-resolve
-  - DOMAIN-SUFFIX,2ip.io,Total Mode
-  - DOMAIN-SUFFIX,ru,DIRECT
-  - DOMAIN-SUFFIX,su,DIRECT
-  - DOMAIN-SUFFIX,xn--p1ai,DIRECT
-  - DOMAIN-SUFFIX,vk.com,DIRECT
-  - DOMAIN-SUFFIX,vk.me,DIRECT
-  - DOMAIN-SUFFIX,userapi.com,DIRECT
-  - DOMAIN-SUFFIX,yandex.com,DIRECT
-  - DOMAIN-SUFFIX,yandex.net,DIRECT
-  - DOMAIN-SUFFIX,2gis.com,DIRECT
-  - DOMAIN-SUFFIX,ozonusercontent.com,DIRECT
-  - DOMAIN-SUFFIX,avito.st,DIRECT
-  - MATCH,Total Mode
 "#,
         );
+
+        for r in &self.custom_rules {
+            if !r.enabled || r.value.is_empty() {
+                continue;
+            }
+            if r.kind == "IP-CIDR" {
+                yaml.push_str(&format!("  - IP-CIDR,{},{},no-resolve\n", r.value, r.target));
+            } else {
+                yaml.push_str(&format!("  - {},{},{}\n", r.kind, r.value, r.target));
+            }
+        }
+
+        if self.ru_bypass {
+            for dom in RU_DIRECT_DOMAINS {
+                yaml.push_str(&format!("  - DOMAIN-SUFFIX,{},DIRECT\n", dom));
+            }
+        }
+
+        yaml.push_str("  - MATCH,Total Mode\n");
 
         yaml
     }
