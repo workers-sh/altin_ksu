@@ -4,6 +4,7 @@ use std::path::Path;
 
 pub const BASE_DIR: &str = "/data/adb/altin";
 pub const CONFIG_JSON_PATH: &str = "/data/adb/altin/config.json";
+pub const SELECTED_NODE_PATH: &str = "/data/adb/altin/selected_node";
 pub const MIHOMO_DIR: &str = "/data/adb/altin/mihomo";
 pub const MIHOMO_BIN: &str = "/data/adb/altin/bin/mihomo";
 pub const MIHOMO_CONFIG_PATH: &str = "/data/adb/altin/mihomo/config.yaml";
@@ -70,6 +71,9 @@ pub struct AltinConfig {
     pub bypass_ssids: Vec<String>,
     #[serde(default = "default_true")]
     pub disable_ipv6: bool,
+    /// Devices connected over hotspot, USB or Bluetooth tethering use the VPN too.
+    #[serde(default = "default_true")]
+    pub share_hotspot: bool,
     #[serde(default = "default_excluded_apps")]
     pub excluded_apps: Vec<String>,
     #[serde(default = "default_subscriptions")]
@@ -151,6 +155,7 @@ impl Default for AltinConfig {
             bypass_macs: default_bypass_macs(),
             bypass_ssids: default_bypass_ssids(),
             disable_ipv6: true,
+            share_hotspot: true,
             excluded_apps: default_excluded_apps(),
             subscriptions: default_subscriptions(),
             ru_bypass: true,
@@ -385,27 +390,9 @@ proxy-groups:
             for sub in &enabled_subs {
                 yaml.push_str(&format!("      - {}\n", sub.id));
             }
-            yaml.push_str("    proxies:\n      - Auto\n      - DIRECT\n\n");
-
-            yaml.push_str(
-r#"  - name: Auto
-    type: url-test
-    use:
-"#,
-            );
-            for sub in &enabled_subs {
-                yaml.push_str(&format!("      - {}\n", sub.id));
-            }
-            yaml.push_str(
-r#"    url: https://www.gstatic.com/generate_204
-    interval: 300
-    tolerance: 50
-
-"#,
-            );
-        } else {
-            yaml.push_str("    proxies:\n      - DIRECT\n\n");
         }
+        // mihomo falls back to the first explicit proxy, so with no profile chosen traffic goes direct.
+        yaml.push_str("    proxies:\n      - DIRECT\n\n");
 
         yaml.push_str(
 r#"rule-providers:
@@ -460,4 +447,32 @@ rules:
 
 fn yaml_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn main_group(cfg: &AltinConfig) -> String {
+        let yaml = cfg.render_generated_yaml();
+        let start = yaml.find("proxy-groups:").unwrap();
+        let end = yaml.find("rule-providers:").unwrap();
+        yaml[start..end].trim_end().to_string()
+    }
+
+    #[test]
+    fn direct_is_the_default_without_a_profile() {
+        let mut cfg = AltinConfig::default();
+        assert_eq!(
+            main_group(&cfg),
+            "proxy-groups:\n  - name: Total Mode\n    type: select\n    proxies:\n      - DIRECT"
+        );
+
+        let sub = r#"{"id":"sub_a","name":"Main","url":"https://example.com/sub","enabled":true}"#;
+        cfg.subscriptions = vec![serde_json::from_str(sub).unwrap()];
+        assert_eq!(
+            main_group(&cfg),
+            "proxy-groups:\n  - name: Total Mode\n    type: select\n    use:\n      - sub_a\n    proxies:\n      - DIRECT"
+        );
+    }
 }

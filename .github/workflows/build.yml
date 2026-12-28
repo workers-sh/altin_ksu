@@ -44,11 +44,21 @@ jobs:
         working-directory: daemon
         run: cargo clippy --target aarch64-unknown-linux-musl --all-targets
 
-      - name: Setup JDK 17
+      - name: Run daemon tests
+        working-directory: daemon
+        run: cargo test
+
+      - name: Setup JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run app tests
+        run: bash app/gradlew -p app --console=plain testDebugUnitTest
 
       - name: Resolve build metadata
         id: meta

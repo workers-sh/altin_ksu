@@ -19,6 +19,10 @@ const INTRANET_V4: &[&str] = &[
     "255.255.255.255/32",
 ];
 
+/// Tethered clients always get addresses from these ranges, whatever the interface is called
+/// (ap0, wlan1, swlan0, rndis0, bt-pan...). Replies from the internet never have such a source.
+const TETHER_SOURCES: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+
 #[derive(Debug, Clone, Serialize)]
 pub struct InstalledPackage {
     pub package: String,
@@ -63,6 +67,19 @@ pub fn read_uid_packages() -> HashMap<u32, String> {
         }
     }
     map
+}
+
+/// Tells a tethered device from an app on the phone: it shares a /24 with one of the phone's addresses.
+pub fn is_tethered_client(src_ip: &str, local_ips: &[String]) -> bool {
+    let Ok(src) = src_ip.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    src.is_private()
+        && !local_ips.iter().any(|ip| ip == src_ip)
+        && local_ips
+            .iter()
+            .filter_map(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+            .any(|ip| ip.octets()[..3] == src.octets()[..3])
 }
 
 /// Socket -> UID lookup table parsed from /proc/net/{tcp,tcp6,udp,udp6}.
@@ -205,6 +222,12 @@ pub fn ensure_ip_rule() -> Result<(), String> {
         let _ = Command::new("/system/bin/ip")
             .args(["route", "replace", "local", "default", "dev", "lo", "table", &tbl])
             .output();
+        // Replies to tethered clients may inherit the mark: send them on to Android's own tables.
+        for cidr in TETHER_SOURCES {
+            let _ = Command::new("/system/bin/ip")
+                .args(["route", "replace", "throw", cidr, "table", &tbl])
+                .output();
+        }
     }
     if check_ip_rule() && check_ip_route() {
         Ok(())
@@ -277,13 +300,12 @@ pub fn has_cellular_default_rule() -> bool {
 /// Atomically installs clean IPv4 TPROXY + DNS redirect rules via iptables-restore --noflush (~15ms).
 /// Touches ZERO system sysctls and installs ONLY the single standard TPROXY ip rule (table 2024).
 pub fn apply_tproxy(cfg: &AltinConfig, net: &NetSnapshot) -> Result<(), String> {
-    let local_ips = &net.local_ips;
     // Clean any old rules first so we are 100% idempotent (zero duplicate jumps)
     teardown_tproxy(false);
 
-    if cfg.disable_ipv6 {
-        set_ipv6_disabled(true);
-    }
+    // Always sync: turning the option off while the VPN runs must lift the block right away.
+    set_ipv6_disabled(cfg.disable_ipv6);
+    set_tether_ipv6_blocked(cfg.share_hotspot);
 
     ensure_ip_rule()?;
 
@@ -296,6 +318,10 @@ pub fn apply_tproxy(cfg: &AltinConfig, net: &NetSnapshot) -> Result<(), String> 
     excluded_uids.sort_unstable();
     excluded_uids.dedup();
 
+    run_iptables_restore(&build_rules(&net.local_ips, &excluded_uids, cfg.share_hotspot))
+}
+
+fn build_rules(local_ips: &[String], excluded_uids: &[u32], share_hotspot: bool) -> String {
     let mark_mask = format!("0x{:x}/0x{:x}", TPROXY_MARK, TPROXY_MARK);
     let mut rules = String::with_capacity(8192);
 
@@ -337,6 +363,19 @@ pub fn apply_tproxy(cfg: &AltinConfig, net: &NetSnapshot) -> Result<(), String> 
         TPROXY_PORT, mark_mask
     ));
 
+    if share_hotspot {
+        // mihomo listens on 127.0.0.1 only; without --on-ip the kernel would look for a listener
+        // on the address of the tethering interface and drop the packet.
+        for src in TETHER_SOURCES {
+            for proto in ["tcp", "udp"] {
+                rules.push_str(&format!(
+                    "-A ALTIN_EXT ! -i lo -s {} -p {} -j TPROXY --on-ip 127.0.0.1 --on-port {} --tproxy-mark {}\n",
+                    src, proto, TPROXY_PORT, mark_mask
+                ));
+            }
+        }
+    }
+
     // ALTIN_LOC (OUTPUT): marks outbound phone traffic for TPROXY loopback
     // 1. NEVER touch mihomo's own traffic (gid 3005) -> ZERO LOOP GUARANTEE
     rules.push_str(&format!(
@@ -358,7 +397,7 @@ pub fn apply_tproxy(cfg: &AltinConfig, net: &NetSnapshot) -> Result<(), String> 
     }
     rules.push_str("-A ALTIN_LOC -j ALTIN_LOCAL_IPS\n");
     // 5. Skip excluded apps by UID
-    for uid in &excluded_uids {
+    for uid in excluded_uids {
         rules.push_str(&format!(
             "-A ALTIN_LOC -m owner --uid-owner {} -j RETURN\n",
             uid
@@ -377,6 +416,10 @@ pub fn apply_tproxy(cfg: &AltinConfig, net: &NetSnapshot) -> Result<(), String> 
     rules.push_str("*nat\n");
     rules.push_str(":ALTIN_DNS_LOC - [0:0]\n");
     rules.push_str("-F ALTIN_DNS_LOC\n");
+    if share_hotspot {
+        rules.push_str(":ALTIN_DNS_EXT - [0:0]\n");
+        rules.push_str("-F ALTIN_DNS_EXT\n");
+    }
 
     // Never redirect mihomo's own DNS lookups, dnsmasq, clatd, or NetworkMonitor
     rules.push_str(&format!(
@@ -386,7 +429,7 @@ pub fn apply_tproxy(cfg: &AltinConfig, net: &NetSnapshot) -> Result<(), String> 
     rules.push_str("-A ALTIN_DNS_LOC -m owner --uid-owner 1051 -j RETURN\n");
     rules.push_str("-A ALTIN_DNS_LOC -m owner --uid-owner 1068 -j RETURN\n");
     rules.push_str("-A ALTIN_DNS_LOC -m owner --uid-owner 1073 -j RETURN\n");
-    for uid in &excluded_uids {
+    for uid in excluded_uids {
         rules.push_str(&format!(
             "-A ALTIN_DNS_LOC -m owner --uid-owner {} -j RETURN\n",
             uid
@@ -402,10 +445,22 @@ pub fn apply_tproxy(cfg: &AltinConfig, net: &NetSnapshot) -> Result<(), String> 
     ));
 
     rules.push_str("-I OUTPUT 1 -j ALTIN_DNS_LOC\n");
-    rules.push_str("COMMIT\n");
 
-    run_iptables_restore(&rules)?;
-    Ok(())
+    if share_hotspot {
+        // Tethered clients ask the phone itself, and its dnsmasq would forward to the carrier's DNS.
+        rules.push_str("-A ALTIN_DNS_EXT -i lo -j RETURN\n");
+        for src in TETHER_SOURCES {
+            for proto in ["udp", "tcp"] {
+                rules.push_str(&format!(
+                    "-A ALTIN_DNS_EXT -s {} -p {} --dport 53 -j REDIRECT --to-ports {}\n",
+                    src, proto, DNS_PORT
+                ));
+            }
+        }
+        rules.push_str("-I PREROUTING 1 -j ALTIN_DNS_EXT\n");
+    }
+    rules.push_str("COMMIT\n");
+    rules
 }
 
 /// Fast update of dynamic local interface IPv4s without restarting mihomo or touching hooks.
@@ -445,6 +500,7 @@ pub fn teardown_tproxy(restore_ipv6: bool) {
         ("mangle", "PREROUTING", "ALTIN_EXT"),
         ("mangle", "OUTPUT", "ALTIN_LOC"),
         ("nat", "OUTPUT", "ALTIN_DNS_LOC"),
+        ("nat", "PREROUTING", "ALTIN_DNS_EXT"),
     ] {
         for _ in 0..4 {
             let ok = Command::new("/system/bin/iptables")
@@ -464,6 +520,7 @@ pub fn teardown_tproxy(restore_ipv6: bool) {
         ("mangle", "ALTIN_DIVERT"),
         ("mangle", "ALTIN_LOCAL_IPS"),
         ("nat", "ALTIN_DNS_LOC"),
+        ("nat", "ALTIN_DNS_EXT"),
     ] {
         let _ = Command::new("/system/bin/iptables")
             .args(["-w", "3", "-t", table, "-F", chain])
@@ -491,6 +548,37 @@ pub fn teardown_tproxy(restore_ipv6: bool) {
 
     if restore_ipv6 {
         set_ipv6_disabled(false);
+        set_tether_ipv6_blocked(false);
+    }
+}
+
+/// mihomo proxies IPv4 only, so tethered clients must not get IPv6 or they would bypass the VPN.
+/// Blocking FORWARD is not enough: Android forwards tethered IPv6 in BPF, before ip6tables.
+/// So clients are also kept from getting an address: only a tethering phone sends router advertisements.
+fn set_tether_ipv6_blocked(blocked: bool) {
+    let ip6tables = |args: &[&str]| {
+        Command::new("/system/bin/ip6tables")
+            .args(["-w", "2", "-t", "filter"])
+            .args(args)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    for (hook, chain, rule) in [
+        ("OUTPUT", "ALTIN_V6_RA", &["-p", "icmpv6", "--icmpv6-type", "134", "-j", "DROP"][..]),
+        ("FORWARD", "ALTIN_V6_FWD", &["-j", "REJECT"][..]),
+    ] {
+        for _ in 0..4 {
+            if !ip6tables(&["-D", hook, "-j", chain]) {
+                break;
+            }
+        }
+        ip6tables(&["-F", chain]);
+        ip6tables(&["-X", chain]);
+        if blocked && ip6tables(&["-N", chain]) {
+            ip6tables(&[&["-A", chain], rule].concat());
+            ip6tables(&["-I", hook, "1", "-j", chain]);
+        }
     }
 }
 
@@ -576,4 +664,36 @@ fn run_iptables_restore(rules: &str) -> Result<(), String> {
 
 fn is_valid_ipv4(ip: &str) -> bool {
     ip.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tethered_clients_are_told_from_the_phone() {
+        let ips = ["10.20.30.40".to_string(), "192.168.43.1".to_string()];
+        assert!(is_tethered_client("192.168.43.57", &ips));
+        for own in ["192.168.43.1", "10.20.30.40", "127.0.0.1", "10.99.0.1", ""] {
+            assert!(!is_tethered_client(own, &ips), "{own}");
+        }
+    }
+
+    #[test]
+    fn hotspot_rules_exist_only_when_enabled() {
+        let ips = ["10.20.30.40".to_string(), "192.168.43.1".to_string()];
+        let on = build_rules(&ips, &[10300], true);
+        let off = build_rules(&ips, &[10300], false);
+
+        let client = "-A ALTIN_EXT ! -i lo -s 192.168.0.0/16 -p tcp -j TPROXY --on-ip 127.0.0.1 --on-port 1536 --tproxy-mark 0x1000000/0x1000000\n";
+        assert!(on.contains(client));
+        // Traffic to the phone itself must be let through before clients are intercepted.
+        assert!(on.find("-A ALTIN_EXT -d 192.168.0.0/16 -j RETURN").unwrap() < on.find(client).unwrap());
+        assert!(on.contains("-A ALTIN_DNS_EXT -s 192.168.0.0/16 -p udp --dport 53 -j REDIRECT --to-ports 1053\n"));
+
+        assert!(!off.contains("! -i lo") && !off.contains("ALTIN_DNS_EXT"));
+        // The phone's own rules do not depend on the option.
+        assert!(off.lines().all(|line| on.lines().any(|l| l == line)));
+        assert_eq!(on.matches("COMMIT\n").count(), 2);
+    }
 }

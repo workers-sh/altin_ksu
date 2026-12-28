@@ -28,24 +28,8 @@ resolve_android_sdk() {
     fi
   fi
 
-  if [ -z "${ANDROID_JAR:-}" ]; then
-    if [ -n "$sdk" ] && [ -d "$sdk/platforms" ]; then
-      local plat
-      plat="$(ls -1d "$sdk/platforms"/android-* 2>/dev/null | sort -V | tail -n1)"
-      [ -n "$plat" ] && ANDROID_JAR="$plat/android.jar"
-    elif [ -n "$sdk" ] && [ -d "$sdk/pl" ]; then
-      local plat
-      plat="$(ls -1d "$sdk/pl"/android-* 2>/dev/null | sort -V | tail -n1)"
-      [ -n "$plat" ] && ANDROID_JAR="$plat/android.jar"
-    fi
-  fi
-
   if [ -z "${ANDROID_BUILD_TOOLS:-}" ] || [ ! -x "$ANDROID_BUILD_TOOLS/aapt2" ]; then
     echo "ERROR: Android build-tools not found. Set ANDROID_HOME or ANDROID_BUILD_TOOLS." >&2
-    exit 1
-  fi
-  if [ -z "${ANDROID_JAR:-}" ] || [ ! -f "$ANDROID_JAR" ]; then
-    echo "ERROR: android.jar not found. Set ANDROID_HOME or ANDROID_JAR." >&2
     exit 1
   fi
 }
@@ -71,7 +55,7 @@ resolve_keystore() {
 fetch_mihomo_and_rules() {
   if [ -z "${MIHOMO_BIN:-}" ]; then
     MIHOMO_BIN="$CACHE_DIR/mihomo-$MIHOMO_VERSION"
-    if [ ! -x "$MIHOMO_BIN" ]; then
+    if [ ! -s "$MIHOMO_BIN" ]; then
       local url="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-android-arm64-v8-${MIHOMO_VERSION}.gz"
       echo "==> Downloading mihomo ${MIHOMO_VERSION}..."
       curl -fsSL "$url" | gzip -dc > "$MIHOMO_BIN.tmp"
@@ -101,7 +85,7 @@ resolve_android_sdk
 resolve_keystore
 fetch_mihomo_and_rules
 
-RUST_LLD="$(find "$(rustc --print sysroot)" -name rust-lld 2>/dev/null | head -n1)"
+RUST_LLD="$(find "$(rustc --print sysroot)" \( -name rust-lld -o -name rust-lld.exe \) 2>/dev/null | head -n1)"
 if [ -z "$RUST_LLD" ]; then
   echo "ERROR: rust-lld not found in rustc sysroot." >&2
   exit 1
@@ -116,22 +100,21 @@ echo "==> [1/3] Building altin-daemon (Rust aarch64-unknown-linux-musl, static).
 DAEMON_BIN="$ROOT/daemon/target/aarch64-unknown-linux-musl/release/altin-daemon"
 ls -lh "$DAEMON_BIN"
 
-echo "==> [2/3] Building Altin.apk (zero-root Tile + Key Mapper + WebView)..."
-APP_BUILD="$WORK_DIR/apk"
-mkdir -p "$APP_BUILD/res_flat" "$APP_BUILD/gen" "$APP_BUILD/classes" "$APP_BUILD/dex"
-"$ANDROID_BUILD_TOOLS/aapt2" compile --dir "$ROOT/app/res" -o "$APP_BUILD/res_flat/res.zip"
-"$ANDROID_BUILD_TOOLS/aapt2" link -o "$APP_BUILD/unaligned.apk" -I "$ANDROID_JAR" \
-  --manifest "$ROOT/app/AndroidManifest.xml" \
-  --java "$APP_BUILD/gen" \
-  "$APP_BUILD/res_flat/res.zip"
-javac --release 11 -classpath "$ANDROID_JAR" -d "$APP_BUILD/classes" \
-  "$APP_BUILD/gen/dev/local/altinvpn/R.java" \
-  "$ROOT"/app/src/dev/local/altinvpn/*.java
-"$ANDROID_BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --output "$APP_BUILD/dex" \
-  "$APP_BUILD"/classes/dev/local/altinvpn/*.class
-(cd "$APP_BUILD/dex" && zip -u "$APP_BUILD/unaligned.apk" classes.dex >/dev/null)
-"$ANDROID_BUILD_TOOLS/zipalign" -f 4 "$APP_BUILD/unaligned.apk" "$OUT_DIR/Altin.apk"
-"$ANDROID_BUILD_TOOLS/apksigner" sign \
+echo "==> [2/3] Building Altin.apk (Compose UI + Tile + Key Mapper)..."
+(
+  # The module version may carry a commit suffix; versionCode always comes from the x.y.z part.
+  if [ -z "${VERSION_CODE:-}" ] && [[ "$VERSION" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+    VERSION_CODE=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
+  fi
+  export VERSION
+  if [ -n "${VERSION_CODE:-}" ]; then export VERSION_CODE; fi
+  bash "$ROOT/app/gradlew" -p "$ROOT/app" --console=plain assembleRelease
+)
+UNSIGNED_APK="$ROOT/app/build/outputs/apk/release/Altin-release-unsigned.apk"
+"$ANDROID_BUILD_TOOLS/zipalign" -f -P 16 4 "$UNSIGNED_APK" "$OUT_DIR/Altin.apk"
+APKSIGNER="$ANDROID_BUILD_TOOLS/apksigner"
+if [ ! -f "$APKSIGNER" ]; then APKSIGNER="$APKSIGNER.bat"; fi
+"$APKSIGNER" sign \
   --ks "$KEYSTORE_PATH" \
   --ks-key-alias "$KEY_ALIAS" \
   --ks-pass "pass:$KEYSTORE_PASS" \

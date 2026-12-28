@@ -1,5 +1,5 @@
 use crate::config::{AltinConfig, MIHOMO_DIR, RU_DIRECT_DOMAINS};
-use crate::{mihomo, tproxy, Cmd, SharedState};
+use crate::{auth, mihomo, tproxy, Cmd, SharedState};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,8 +9,6 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const WEBUI_HTML: &str = include_str!("webui.html");
 
 pub fn spawn_http_server(port: u16, shared: Arc<SharedState>, cmd_tx: Sender<Cmd>) {
     thread::spawn(move || {
@@ -28,15 +26,23 @@ pub fn spawn_http_server(port: u16, shared: Arc<SharedState>, cmd_tx: Sender<Cmd
             let shared = Arc::clone(&shared);
             let cmd_tx = cmd_tx.clone();
             thread::spawn(move || {
-                handle_client(stream, shared, cmd_tx);
+                handle_client(stream, port, shared, cmd_tx);
             });
         }
     });
 }
 
-fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender<Cmd>) {
+fn handle_client(mut stream: TcpStream, port: u16, shared: Arc<SharedState>, cmd_tx: Sender<Cmd>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+
+    let trusted = stream
+        .peer_addr()
+        .is_ok_and(|peer| auth::is_trusted_client(peer, port));
+    if !trusted {
+        write_json(&mut stream, 403, &json!({ "error": "forbidden" }));
+        return;
+    }
 
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
@@ -76,22 +82,9 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
         return;
     }
 
-    if method == "OPTIONS" {
-        write_response(&mut stream, 204, "text/plain", b"");
-        return;
-    }
-
     let (path, _query) = full_path.split_once('?').unwrap_or((full_path, ""));
 
     match (method, path) {
-        ("GET", "/") | ("GET", "/index.html") => {
-            write_response(
-                &mut stream,
-                200,
-                "text/html; charset=utf-8",
-                WEBUI_HTML.as_bytes(),
-            );
-        }
         ("GET", "/api/status") => {
             let snap = shared.snapshot();
             write_json(&mut stream, 200, &snap);
@@ -280,6 +273,15 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
                     if let Some(conns) = val.get_mut("connections").and_then(|c| c.as_array_mut()) {
                         for c in conns.iter_mut() {
                             let route = classify_route(c);
+                            let src_ip = c["metadata"]["sourceIP"].as_str().unwrap_or("").to_string();
+                            if tproxy::is_tethered_client(&src_ip, &snap.network.local_ips) {
+                                // Ports of another device say nothing about apps on this phone.
+                                if let Some(obj) = c.as_object_mut() {
+                                    obj.insert("altin_route".to_string(), json!(route));
+                                    obj.insert("altin_device".to_string(), json!(src_ip));
+                                }
+                                continue;
+                            }
                             let (uid_opt, pkg) = resolve_conn_app(c, &uid_map, &sock_uids);
                             if let Some(obj) = c.as_object_mut() {
                                 obj.insert("altin_route".to_string(), json!(route));
@@ -323,7 +325,7 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
                         }
                     })
             } else {
-                None
+                Some(snap.active_node.clone()).filter(|n| !n.is_empty())
             };
             write_json(
                 &mut stream,
@@ -356,9 +358,9 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
                             if cmd_tx.send(Cmd::UpdateConfig(cfg, tx)).is_ok() {
                                 match rx.recv_timeout(Duration::from_secs(15)) {
                                     Ok(Ok(snap)) => {
-                                        if snap.running {
-                                            if let Some(node) = selected_node {
-                                                if !node.is_empty() {
+                                        if let Some(node) = selected_node {
+                                            if !node.is_empty() {
+                                                if snap.running || ensure_core(&cmd_tx).is_ok() {
                                                     let payload = json!({ "name": node }).to_string();
                                                     let _ = mihomo::api_request(
                                                         "PUT",
@@ -366,6 +368,7 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
                                                         Some(payload.as_bytes()),
                                                         2_000,
                                                     );
+                                                    let _ = cmd_tx.send(Cmd::NodeSelected);
                                                 }
                                             }
                                         }
@@ -429,6 +432,12 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
             write_json(&mut stream, 200, &items);
         }
         _ if path.starts_with("/api/mihomo/") => {
+            if !shared.snapshot().running {
+                if let Err(e) = ensure_core(&cmd_tx) {
+                    write_json(&mut stream, 503, &json!({ "error": e }));
+                    return;
+                }
+            }
             let target = &full_path["/api/mihomo".len()..];
             let timeout = if target.contains("/delay")
                 || target.contains("/healthcheck")
@@ -442,6 +451,9 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
             match mihomo::api_request(method, target, b_opt, timeout) {
                 Ok((status, ctype, resp_body)) => {
                     write_response(&mut stream, status, &ctype, &resp_body);
+                    if method == "PUT" && target.starts_with("/proxies/") && status < 300 {
+                        let _ = cmd_tx.send(Cmd::NodeSelected);
+                    }
                 }
                 Err(e) => {
                     write_json(&mut stream, 503, &json!({ "error": e }));
@@ -454,13 +466,21 @@ fn handle_client(mut stream: TcpStream, shared: Arc<SharedState>, cmd_tx: Sender
     }
 }
 
+fn ensure_core(cmd_tx: &Sender<Cmd>) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    cmd_tx
+        .send(Cmd::EnsureCore(tx))
+        .map_err(|_| "engine stopped".to_string())?;
+    rx.recv_timeout(Duration::from_secs(12))
+        .map_err(|_| "core start timeout".to_string())?
+}
+
 fn handle_sse(stream: &mut TcpStream, shared: &Arc<SharedState>) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let hdr = "HTTP/1.1 200 OK\r\n\
 Content-Type: text/event-stream\r\n\
 Cache-Control: no-cache\r\n\
-Connection: keep-alive\r\n\
-Access-Control-Allow-Origin: *\r\n\r\n";
+Connection: keep-alive\r\n\r\n";
     if stream.write_all(hdr.as_bytes()).is_err() {
         return;
     }
@@ -649,8 +669,8 @@ fn write_json<T: serde::Serialize>(stream: &mut TcpStream, status: u16, val: &T)
 fn write_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
     let reason = match status {
         200 => "OK",
-        204 => "No Content",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
@@ -661,9 +681,6 @@ fn write_response(stream: &mut TcpStream, status: u16, content_type: &str, body:
 Content-Type: {}\r\n\
 Content-Length: {}\r\n\
 Cache-Control: no-store\r\n\
-Access-Control-Allow-Origin: *\r\n\
-Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n\
-Access-Control-Allow-Headers: Content-Type\r\n\
 Connection: close\r\n\r\n",
         status,
         reason,

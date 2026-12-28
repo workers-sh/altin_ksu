@@ -6,7 +6,7 @@
 
 **Blazing-fast, minimal transparent VPN module for KernelSU / KernelSU Next / Magisk**
 
-Powered by a pure **Rust Netlink daemon**, vanilla **mihomo** core, an OLED **WebUI**, and a zero-root companion Android app (**Live QS Tile** + **Key Mapper**).
+Powered by a pure **Rust Netlink daemon**, vanilla **mihomo** core, and a zero-root **Material You** Android app (**Live QS Tile** + **Key Mapper**).
 
 [![Release](https://img.shields.io/github/v/release/workers-sh/altin_ksu?color=d4af37&label=release&style=flat-square)](https://github.com/workers-sh/altin_ksu/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/workers-sh/altin_ksu/build.yml?branch=main&label=build&style=flat-square)](https://github.com/workers-sh/altin_ksu/actions/workflows/build.yml)
@@ -25,30 +25,30 @@ Powered by a pure **Rust Netlink daemon**, vanilla **mihomo** core, an OLED **We
 <table>
   <tr>
     <td align="center">
-      <img src="docs/assets/dashboard.png" alt="Dashboard" width="220" /><br/>
-      <sub><b>Dashboard & Network Status</b></sub>
+      <img src="docs/assets/status.png" alt="Status" width="220" /><br/>
+      <sub><b>Status & Active Profile</b></sub>
     </td>
     <td align="center">
-      <img src="docs/assets/nodes.png" alt="Nodes" width="220" /><br/>
-      <sub><b>Nodes & Latency Check</b></sub>
+      <img src="docs/assets/subscriptions.png" alt="Subscriptions" width="220" /><br/>
+      <sub><b>Subscriptions, Profiles & Ping</b></sub>
     </td>
     <td align="center">
       <img src="docs/assets/monitor.png" alt="Traffic Monitor" width="220" /><br/>
-      <sub><b>Live Traffic Monitor (Apps & Routes)</b></sub>
+      <sub><b>Live Traffic Monitor (Apps & Hotspot)</b></sub>
     </td>
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/assets/config-rules.png" alt="Rules & YAML" width="220" /><br/>
-      <sub><b>RU Direct, Rules & YAML Editor</b></sub>
+      <img src="docs/assets/routes.png" alt="Networks" width="220" /><br/>
+      <sub><b>Networks, Hotspot & Bypass</b></sub>
     </td>
     <td align="center">
-      <img src="docs/assets/config-backup.png" alt="Backup" width="220" /><br/>
-      <sub><b>Backup Export & Import</b></sub>
+      <img src="docs/assets/rules.png" alt="Rules" width="220" /><br/>
+      <sub><b>RU Direct & Custom Rules</b></sub>
     </td>
     <td align="center">
-      <img src="docs/assets/icon.png" alt="App Icon" width="140" /><br/>
-      <sub><b>Obsidian & Gold Adaptive Icon</b></sub>
+      <img src="docs/assets/settings.png" alt="Settings" width="220" /><br/>
+      <sub><b>Backup & YAML Editor</b></sub>
     </td>
   </tr>
 </table>
@@ -61,9 +61,11 @@ Powered by a pure **Rust Netlink daemon**, vanilla **mihomo** core, an OLED **We
 - **Zero-polling Netlink engine**: Instant switching on Wi-Fi ↔ Cellular transitions via Linux Netlink (`RTM_NEWADDR`/`DELADDR`/`NEWROUTE`/`NEWRULE`) with automatic `NetworkMonitor` (`uid 1073`) bypass so Android connectivity checks never deadlock.
 - **Clean TPROXY, zero OS hacks**: Classic `ip rule 2024` + `mangle`/`nat` iptables with zero `/proc/sys` mutations and zero Android global setting edits.
 - **Wi-Fi MAC (BSSID) & SSID bypass**: Automatically pauses VPN on trusted home routers and resumes on cellular or public Wi-Fi; manual override works anytime.
-- **Live Traffic Monitor**: Inspects active & recent connections (`VPN` vs `DIRECT` vs `REJECT`), resolves real Android app names and icons via `/proc/net/{tcp,tcp6,udp,udp6}` + `packages.list`, and supports one-tap `+ DIRECT`, `+ VPN`, and `Bypass app` actions.
-- **Config, RU Direct & YAML Editor**: Toggle built-in RU direct bypass (`.ru/.su/.рф`, `vk`, `yandex`, `2gis`, `ozon`, `avito` + RU DNS), manage custom routing rules (`DOMAIN-SUFFIX`, `DOMAIN`, `DOMAIN-KEYWORD`, `IP-CIDR`), and preview or manually edit `mihomo` `config.yaml` with `mihomo -t` validation before applying.
-- **Backup Export & Import**: Export all settings (subscriptions, MAC/SSID filters, excluded apps, custom rules, YAML override, active node) to `Downloads/*.json`, share via Android Share sheet, or restore with a pre-import summary preview.
+- **VPN for the hotspot**: Devices tethered over Wi-Fi, USB or Bluetooth use the VPN too, with DNS and IPv6 leak protection.
+- **Works with the VPN off**: Refresh subscriptions, ping and pick a profile without turning the VPN on; the core starts on demand and stops by itself.
+- **Live Traffic Monitor**: Inspects active & recent connections (`VPN` vs `DIRECT` vs `REJECT`), labels tethered devices by address, resolves real Android app names and icons via `/proc/net/{tcp,tcp6,udp,udp6}` + `packages.list`, and supports one-tap `+ DIRECT`, `+ VPN`, and `Bypass app` actions.
+- **RU Direct, Rules & YAML Editor**: Toggle built-in RU direct bypass (`.ru/.su/.рф`, `vk`, `yandex`, `2gis`, `ozon`, `avito` + RU DNS), manage custom routing rules (`DOMAIN-SUFFIX`, `DOMAIN`, `DOMAIN-KEYWORD`, `IP-CIDR`), and preview or manually edit `mihomo` `config.yaml` with `mihomo -t` validation before applying.
+- **Backup Export & Import**: Export all settings (subscriptions, MAC/SSID filters, excluded apps, custom rules, YAML override, active node) to a `.json` file, share via Android Share sheet, or restore with a pre-import summary preview.
 - **Live Quick Settings Tile & Key Mapper**: Real-time SSE-backed QS Tile, silent 2.2s heads-up status notifications, and Key Mapper broadcast support (`dev.local.altinvpn.TOGGLE`), localized in **RU / EN**.
 
 ---
@@ -72,9 +74,9 @@ Powered by a pure **Rust Netlink daemon**, vanilla **mihomo** core, an OLED **We
 
 | Component | Description |
 | :--- | :--- |
-| **`daemon/`** | Static Rust binary (`altin-daemon`, `aarch64-unknown-linux-musl`). Handles Netlink events, TPROXY iptables, `mihomo` lifecycle, `/proc/net` app UID resolution, and serves the embedded HTTP/SSE API & OLED WebUI on `127.0.0.1:9099`. |
-| **`app/`** | Lightweight zero-root Android companion (`Altin.apk`, `dev.local.altinvpn`). Provides the Quick Settings Tile, Key Mapper receiver, silent heads-up notifications, native app icon/label bridge, `MediaStore` backup export, and WebView dashboard. |
-| **`module/`** | KernelSU / Magisk module scripts (`customize.sh`, `service.sh`, `action.sh`, `uninstall.sh`, `webroot/`). |
+| **`daemon/`** | Static Rust binary (`altin-daemon`, `aarch64-unknown-linux-musl`). Handles Netlink events, TPROXY iptables, `mihomo` lifecycle, `/proc/net` app UID resolution, and serves the HTTP/SSE API on `127.0.0.1:9099` to root and the Altin app only. |
+| **`app/`** | Zero-root Android app (`Altin.apk`, `dev.local.altinvpn`) in Kotlin, Jetpack Compose and Material 3 Expressive. Provides the whole UI, the Quick Settings Tile, the Key Mapper receiver and silent heads-up notifications. |
+| **`module/`** | KernelSU / Magisk module scripts (`customize.sh`, `service.sh`, `action.sh`, `uninstall.sh`). |
 | **`mihomo`** | Vanilla [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) `android-arm64-v8` core + `Private.mrs` / `Private_IP.mrs` rule sets (auto-fetched at build time). |
 
 ---
@@ -83,7 +85,7 @@ Powered by a pure **Rust Netlink daemon**, vanilla **mihomo** core, an OLED **We
 
 1. Download `Altin-VPN-<version>.zip` from [**Releases**](https://github.com/workers-sh/altin_ksu/releases) (or GitHub Actions artifacts).
 2. Flash the ZIP in **KernelSU / KernelSU Next** (or Magisk) and reboot.
-3. Open the **Altin** app (or `http://127.0.0.1:9099/`), add your subscription in **Config → Subscriptions**, and optionally configure Wi-Fi MAC/SSID bypass, RU Direct, and excluded apps.
+3. Open the **Altin** app, add your subscription in **Subscriptions** and pick a profile there (this works with the VPN off too; with no profile selected traffic goes direct), and optionally configure Wi-Fi MAC/SSID bypass, RU Direct, and excluded apps.
 
 ### Key Mapper Integration
 
@@ -103,7 +105,7 @@ To toggle Altin VPN with a hardware button (e.g. double-press):
 
 - Rust with `aarch64-unknown-linux-musl` target (`rustup target add aarch64-unknown-linux-musl`)
 - Android SDK (`ANDROID_HOME` or `ANDROID_SDK_ROOT` with `build-tools` and `platforms/android-*`)
-- JDK 11+ (`javac`, `keytool`)
+- JDK 21 (Gradle itself comes from the wrapper in `app/`)
 - `curl`, `gzip`, `zip`
 
 ### Build
